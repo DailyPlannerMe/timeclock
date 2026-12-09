@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Face Time Clock</title>
+<style>
+/* VOICE calm, plain, readable from 1.5 m away
+   IDEA a wall punch clock: one window (the camera), one answer (your name), two big keys
+   PICTURE the live camera circle, then the enrolled photo when recognised
+   COLOUR deep slate ground, green = IN, orange = OUT
+   LAYOUT clock top, camera centre, name card, full-width IN/OUT bar at the bottom */
+:root{--bg:#0f1719;--panel:#18242a;--line:#2a3a42;--ink:#eef3f4;--dim:#93a6ad;--in:#22b36b;--out:#ef7f2f;--warn:#e5c14a}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none}
+button,input,select{font:inherit;color:inherit}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+#top{display:flex;justify-content:space-between;align-items:center;padding:14px 22px;height:76px}
+#clock{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:.5px}
+#date{color:var(--dim);font-size:15px}
+#sync{font-size:14px;color:var(--dim);display:flex;gap:10px;align-items:center}
+#sync i{width:10px;height:10px;border-radius:50%;background:var(--dim);display:inline-block}
+#sync.ok i{background:var(--in)}#sync.wait i{background:var(--warn)}#sync.off i{background:#c0504d}
+#gear{width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:transparent;opacity:.5}
+
+#main{height:calc(100% - 76px - 22vh);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:0 20px}
+#ring{position:relative;width:min(52vh,72vw);aspect-ratio:1;border-radius:50%;overflow:hidden;border:6px solid var(--line);background:#000;transition:border-color .25s}
+#ring.seen{border-color:var(--warn)}#ring.ready{border-color:var(--in)}#ring.done-in{border-color:var(--in)}#ring.done-out{border-color:var(--out)}
+#cam{width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+#who{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none}
+#msg{font-size:clamp(24px,4vh,40px);font-weight:700;text-align:center;line-height:1.15}
+#sub{color:var(--dim);font-size:clamp(16px,2.2vh,22px);text-align:center;min-height:1.5em}
+
+#bar{position:fixed;left:0;right:0;bottom:0;height:22vh;display:grid;grid-template-columns:1fr 1fr;gap:0;opacity:.25;pointer-events:none;transition:opacity .2s}
+#bar.on{opacity:1;pointer-events:auto}
+#bar button{border:0;font-size:clamp(26px,5vh,48px);font-weight:800;letter-spacing:1px;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px}
+#bar small{font-size:clamp(13px,1.8vh,17px);font-weight:500;opacity:.85}
+#bIn{background:var(--in)}#bOut{background:var(--out)}
+#bar button.hint{box-shadow:inset 0 0 0 8px rgba(255,255,255,.55)}
+#bar button:disabled{opacity:.22;filter:grayscale(.6)}
+</style>
+</head>
+<body>
+<div id="top">
+  <div><div id="clock">--:--</div><div id="date"></div><div id="diag" style="font-size:13px;color:var(--dim);font-variant-numeric:tabular-nums"></div></div>
+  <div id="sync" class="off"><i></i><span id="syncTxt">Not connected</span><button id="gear" aria-label="Admin">⚙</button></div>
+</div>
+
+<div id="main">
+  <div id="ring"><video id="cam" autoplay playsinline muted></video><img id="who" alt=""></div>
+  <div id="msg">Starting…</div>
+  <div id="sub">Loading face models</div>
+</div>
+
+<div id="bar">
+  <button id="bIn">CLOCK IN<small id="sIn"></small></button>
+  <button id="bOut">CLOCK OUT<small id="sOut"></small></button>
+</div>
+
+<!-- ADMIN -->
+<style>
+.ov{position:fixed;inset:0;background:rgba(5,10,12,.92);display:none;z-index:10;overflow:auto;user-select:text;-webkit-user-select:text}
+.ov.on{display:block}
+.box{max-width:760px;margin:0 auto;padding:26px 20px 60px}
+.box h2{font-size:28px;margin:0 0 14px}.box h3{font-size:19px;margin:28px 0 10px;color:var(--dim)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:10px 0}
+.box input,.box select{min-height:46px;padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:var(--panel);font-size:16px;flex:1 1 220px}
+.btn{min-height:46px;padding:8px 18px;border-radius:10px;border:1px solid var(--line);background:var(--panel);font-weight:600;cursor:pointer}
+.btn.pri{background:var(--in);border-color:var(--in);color:#fff}.btn.bad{color:#ff8a80}
+label.f{display:block;color:var(--dim);font-size:14px;margin-top:12px}
+label.chk{display:flex;gap:10px;align-items:center;margin:10px 0}label.chk input{flex:none;width:24px;min-height:24px}
+#people{display:grid;gap:8px}
+.pp{display:flex;gap:12px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px 12px}
+.pp img{width:52px;height:52px;border-radius:50%;object-fit:cover;background:#000}.pp b{flex:1}.pp span{color:var(--dim);font-size:14px}
+#log{font-size:14px;color:var(--dim);font-variant-numeric:tabular-nums}
+#pinBox{max-width:360px;margin:18vh auto 0;padding:20px;text-align:center}
+#pinIn{font-size:30px;text-align:center;letter-spacing:8px;width:100%}
+.note{color:var(--dim);font-size:14px}
+</style>
+<div class="ov" id="pinOv"><div id="pinBox">
+  <h2>Admin PIN</h2>
+  <input id="pinIn" type="password" inputmode="numeric" autocomplete="off">
+  <div class="row" style="justify-content:center"><button class="btn" id="pinNo">Cancel</button><button class="btn pri" id="pinGo">Open</button></div>
+  <div class="note" id="pinNote"></div>
+</div></div>
+
+<div class="ov" id="adm"><div class="box">
+  <div class="row" style="justify-content:space-between"><h2 style="margin:0">Time clock admin</h2><button class="btn pri" id="close">Back to clock</button></div>
+
+  <h3>Add a person</h3>
+  <div class="row"><input id="eName" placeholder="Full name"><select id="eRole"><option>Staff</option><option>Supervisor</option></select></div>
+  <div class="row"><button class="btn pri" id="eGo">Start face capture</button><span id="eMsg" class="note">Stand them in front of the tablet, good light on the face.</span></div>
+
+  <h3>People (<span id="pCount">0</span>)</h3>
+  <div id="people"></div>
+
+  <h3>Settings</h3>
+  <label class="f">Google Sheet script URL (ends in /exec)</label>
+  <div class="row"><input id="sUrl" placeholder="https://script.google.com/macros/s/…/exec"></div>
+  <label class="f">Secret key (same as TOKEN in the script)</label>
+  <div class="row"><input id="sTok"></div>
+  <label class="f">Store / device name</label>
+  <div class="row"><input id="sDev" placeholder="Store A"></div>
+  <label class="f">Match strictness: <b id="sThV"></b> (lower = stricter; 0.45 to 0.55 is normal)</label>
+  <div class="row"><input id="sTh" type="range" min="0.35" max="0.65" step="0.01"></div>
+  <label class="chk"><input type="checkbox" id="sLive">Require a blink or small head turn before clocking (stops photo tricks)</label>
+  <label class="chk"><input type="checkbox" id="sPhoto">Save a snapshot with every punch (to Google Drive)</label>
+  <label class="chk"><input type="checkbox" id="sAuto">No-touch mode: clock IN/OUT automatically, no tap</label>
+  <label class="chk"><input type="checkbox" id="sVoice">Voice announcement</label>
+  <label class="f">New admin PIN (leave blank to keep)</label>
+  <div class="row"><input id="sPin" type="password" inputmode="numeric"></div>
+  <div class="row"><button class="btn pri" id="sSave">Save settings</button><button class="btn" id="sPull">Reload people from Sheet</button><button class="btn" id="sFull">Full screen</button></div>
+  <div class="note" id="sMsg"></div>
+
+  <h3>Last punches on this tablet</h3>
+  <div id="log"></div>
+</div></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/dist/face-api.js" onerror="console.log('jsdelivr blocked')"></script>
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const load=(k,d)=>{try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+
+let S=Object.assign({url:'',tok:'',dev:'Store A',th:0.5,live:true,photo:true,auto:false,voice:true,pin:'1234'},load('tc.settings',{}));
+let people=load('tc.people',[]);      // {id,name,role,photo,desc:[[128 floats]...]}
+let queue=load('tc.queue',[]);        // punches not yet sent
+let last=load('tc.last',{});          // id -> {action,ts}
+let log=load('tc.log',[]);
+
+const cam=$('cam'),ring=$('ring'),who=$('who'),msg=$('msg'),sub=$('sub'),bar=$('bar');
+const tf=()=>new faceapi.TinyFaceDetectorOptions({inputSize:faceapi.tf.getBackend()==='cpu'?320:416,scoreThreshold:0.35});
+const fmtT=ts=>new Date(ts).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+
+/* ---------- clock ---------- */
+function tick(){const d=new Date();$('clock').textContent=d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});$('date').textContent=d.toLocaleDateString([],{weekday:'long',day:'numeric',month:'long'})}
+tick();setInterval(tick,5000);
+
+/* ---------- sync with Google Sheet ---------- */
+function syncUI(state,txt){$('sync').className=state;$('syncTxt').textContent=txt}
+async function flush(){
+  if(!S.url){syncUI('off','No Sheet set');return}
+  while(queue.length){
+    const p=queue[0];
+    try{
+      await fetch(S.url,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(Object.assign({type:'punch',token:S.tok},p))});
+      queue.shift();save('tc.queue',queue);
+    }catch(e){syncUI('wait',queue.length+' waiting (offline)');return}
+  }
+  syncUI('ok','Synced');
+}
+async function post(obj){
+  if(!S.url)return false;
+  try{await fetch(S.url,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(Object.assign({token:S.tok},obj))});return true}catch(e){return false}
+}
+async function pullPeople(){
+  if(!S.url)return 'No Sheet URL set.';
+  try{
+    const r=await fetch(S.url+'?type=faces&token='+encodeURIComponent(S.tok));
+    const j=await r.json();
+    if(!j.ok)return 'Sheet refused: check the secret key.';
+    if(Array.isArray(j.people)&&j.people.length){people=j.people;save('tc.people',people)}
+    return 'Loaded '+people.length+' people from the Sheet.';
+  }catch(e){return 'Could not reach the Sheet (offline?). Using people saved on this tablet.'}
+}
+setInterval(flush,20000);addEventListener('online',flush);
+
+/* ---------- face helpers ---------- */
+const dist=(a,b)=>{let s=0;for(let i=0;i<a.length;i++){const d=a[i]-b[i];s+=d*d}return Math.sqrt(s)};
+function best(desc){
+  let top=null,bd=9;
+  for(const p of people)for(const d of p.desc){const x=dist(desc,d);if(x<bd){bd=x;top=p}}
+  return {p:top,d:bd,ok:bd<S.th};
+}
+let diagT=0;
+function diag(ms,face,m){
+  if(Date.now()-diagT<500)return;diagT=Date.now();
+  let t='Engine: '+(window.faceapi?faceapi.tf.getBackend():'?')+' · light x'+gain.toFixed(1)+' · '+Math.round(ms)+' ms per check · face seen: '+(face?'yes':'no');
+  if(m&&m.p)t+=' · closest: '+m.p.name.split(' ')[0]+' '+m.d.toFixed(2)+' (needs under '+S.th+')';
+  $('diag').textContent=t;
+}
+/* brighten each frame before detection: dim, flat camera images hide faces (especially darker skin) */
+const work=document.createElement('canvas'),wg=work.getContext('2d');
+const probe=document.createElement('canvas');probe.width=64;probe.height=48;const pg2=probe.getContext('2d',{willReadFrequently:true});
+let gain=1.6,gainAt=0;
+function frame(){
+  const w=cam.videoWidth,h=cam.videoHeight;
+  if(work.width!==w||work.height!==h){work.width=w;work.height=h}
+  if(Date.now()-gainAt>1000){
+    gainAt=Date.now();pg2.drawImage(cam,0,0,64,48);
+    const d=pg2.getImageData(16,8,32,32).data;let s=0;
+    for(let i=0;i<d.length;i+=4)s+=0.299*d[i]+0.587*d[i+1]+0.114*d[i+2];
+    const mean=s/(d.length/4)||1;
+    gain=Math.min(2.6,Math.max(1,125/mean));
+  }
+  wg.filter='brightness('+gain.toFixed(2)+') contrast(1.2)';
+  wg.drawImage(cam,0,0,w,h);
+  return work;
+}
+const pd=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const ear=e=>(pd(e[1],e[5])+pd(e[2],e[4]))/(2*pd(e[0],e[3]));
+function snap(box,size){
+  const c=document.createElement('canvas');c.width=c.height=size;const g=c.getContext('2d');
+  const vw=cam.videoWidth,vh=cam.videoHeight;
+  let s=Math.max(box.width,box.height)*1.6,x=box.x+box.width/2-s/2,y=box.y+box.height/2-s/2;
+  s=Math.min(s,vw,vh);x=Math.max(0,Math.min(x,vw-s));y=Math.max(0,Math.min(y,vh-s));
+  g.translate(size,0);g.scale(-1,1);g.drawImage(work,x,y,s,s,0,0,size,size);
+  return c.toDataURL('image/jpeg',0.72);
+}
+function say(t){if(!S.voice||!('speechSynthesis' in window))return;try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.rate=1;speechSynthesis.speak(u)}catch(e){}}
+
+/* ---------- kiosk state machine ---------- */
+let baseYaw=null,ready=false,mode='idle',cur=null,curD=0,streak=0,lostAt=0,readyAt=0,openEar=0,closed=false,blinked=false,lastBox=null,busy=false,adminOpen=false;
+function show(m,s){msg.textContent=m;sub.textContent=s||''}
+function reset(){
+  mode='idle';cur=null;streak=0;blinked=false;closed=false;openEar=0;
+  ring.className='';who.style.display='none';bar.classList.remove('on');
+  show(people.length?'Look at the camera':'No one enrolled yet',people.length?'Stand still for a moment':'Tap ⚙ to add people');
+}
+function suggest(p){
+  const l=last[p.id];const today=new Date().toDateString();
+  return l&&l.action==='IN'&&new Date(l.ts).toDateString()===today?'OUT':'IN';
+}
+function goReady(){
+  mode='ready';readyAt=Date.now();ring.className='ready';
+  if(cur.photo){who.src=cur.photo;who.style.display='block'}
+  const sg=suggest(cur),l=last[cur.id];
+  if(S.auto){punch(sg);return}
+  const since=(sg==='OUT'&&l)?'Clocked IN since '+fmtT(l.ts)+'  ·  ':'';
+  show(cur.name,since+'Tap CLOCK '+sg+' below');
+  $('bIn').disabled=sg!=='IN';$('bOut').disabled=sg!=='OUT';
+  $('sIn').textContent=sg==='OUT'&&l?'already in since '+fmtT(l.ts):'';$('sOut').textContent='';
+  $('bIn').classList.toggle('hint',sg==='IN');$('bOut').classList.toggle('hint',sg==='OUT');
+  bar.classList.add('on');
+}
+function punch(action){
+  if(!cur||mode!=='ready'||action!==suggest(cur))return;
+  const p=cur,ts=Date.now();
+  const rec={uid:ts+'-'+Math.random().toString(36).slice(2,8),ts,id:p.id,name:p.name,role:p.role,action,dist:+curD.toFixed(3),live:S.live?blinked:'off',device:S.dev,photo:(S.photo&&lastBox)?snap(lastBox,160):''};
+  queue.push(rec);save('tc.queue',queue);
+  last[p.id]={action,ts};save('tc.last',last);
+  log.unshift({name:p.name,action,ts});log=log.slice(0,60);save('tc.log',log);
+  mode='done';bar.classList.remove('on');ring.className=action==='IN'?'done-in':'done-out';
+  show((action==='IN'?'Clocked IN':'Clocked OUT')+' ✓',p.name+'  ·  '+fmtT(ts));
+  say(p.name.split(' ')[0]+', clocked '+(action==='IN'?'in':'out')+' at '+fmtT(ts));
+  flush();setTimeout(reset,3500);
+}
+$('bIn').onclick=()=>punch('IN');$('bOut').onclick=()=>punch('OUT');
+
+async function loop(){
+  if(adminOpen||busy||cam.readyState<2){setTimeout(loop,250);return}
+  busy=true;
+  try{
+    if(mode==='idle'||mode==='seen'){
+      const t0=performance.now();
+      const r=await faceapi.detectSingleFace(frame(),tf()).withFaceLandmarks().withFaceDescriptor();
+      const m=r?best(r.descriptor):null;
+      diag(performance.now()-t0,!!r,m);
+      if(!r){if(mode==='seen'&&Date.now()-lostAt>1500)reset();}
+      else{
+        lostAt=Date.now();lastBox=r.detection.box;
+        if(!m.ok){streak=0;mode='seen';ring.className='seen';show('Not recognised','Move closer, face the camera. Ask a supervisor if this keeps happening.')}
+        else{
+          if(cur&&cur.id===m.p.id)streak++;else{cur=m.p;streak=1}
+          curD=m.d;mode='seen';ring.className='seen';show('Hold still…',cur.name);
+          const lp=cur&&last[cur.id];
+          if(streak>=3&&lp&&Date.now()-lp.ts<120000){
+            mode='hold';ring.className='ready';if(cur.photo){who.src=cur.photo;who.style.display='block'}
+            show(cur.name,'Already clocked '+lp.action+' at '+fmtT(lp.ts)+'  ·  you can step away');
+          }else if(streak>=3){
+            if(S.live){mode='blink';openEar=0;closed=false;blinked=false;baseYaw=null;readyAt=Date.now();show('Hi '+cur.name.split(' ')[0]+' — blink or turn your head a little','Quick check that it\'s really you')}
+            else goReady();
+          }
+        }
+      }
+    }else if(mode==='blink'){
+      const t0=performance.now();
+      const r=await faceapi.detectSingleFace(frame(),tf()).withFaceLandmarks();
+      diag(performance.now()-t0,!!r,null);
+      if(!r){if(Date.now()-lostAt>1500)reset()}
+      else{
+        lostAt=Date.now();lastBox=r.detection.box;
+        const le=r.landmarks.getLeftEye(),re=r.landmarks.getRightEye();
+        const e=(ear(le)+ear(re))/2;
+        openEar=Math.max(openEar*0.97,e);
+        // head turn: where the nose tip sits between the eyes
+        const cx=a=>a.reduce((s,q)=>s+q.x,0)/a.length,L=cx(le),R=cx(re),n=r.landmarks.positions[30];
+        const yaw=(n.x-L)/((R-L)||1);
+        if(baseYaw===null)baseYaw=yaw;
+        if(Math.abs(yaw-baseYaw)>0.15){blinked=true;goReady()}
+        else if(!closed&&openEar>0.15&&e<openEar*0.8)closed=true;
+        else if(closed&&e>openEar*0.9){blinked=true;goReady()}
+        if(mode==='blink'&&Date.now()-readyAt>9000)reset();
+      }
+    }else if(mode==='hold'){
+      const r=await faceapi.detectSingleFace(frame(),tf());
+      if(r)lostAt=Date.now();
+      if(Date.now()-lostAt>2500)reset();
+    }else if(mode==='ready'){
+      const r=await faceapi.detectSingleFace(frame(),tf());
+      if(r){lostAt=Date.now();lastBox=r.box}
+      if(Date.now()-lostAt>4000||Date.now()-readyAt>15000)reset();
+    }
+  }catch(e){console.log(e)}
+  busy=false;
+  setTimeout(loop,mode==='blink'?30:mode==='ready'?400:220);
+}
+
+/* ---------- enrolment ---------- */
+async function enroll(){
+  const name=$('eName').value.trim(),role=$('eRole').value;
+  if(!name){$('eMsg').textContent='Type a name first.';return}
+  if(!ready){$('eMsg').textContent='The face engine has not loaded yet. Close this and check the message on the clock screen.';return}
+  const em=$('eMsg');const desc=[];let photo='';
+  adminOpen=false;$('adm').classList.remove('on');reset();bar.classList.remove('on');
+  mode='enroll';ring.className='seen';show('Enrolling '+name,'Look at the camera');
+  const steps=['Look straight at the camera','Tilt your head a little left','Tilt your head a little right','Chin up slightly','Look straight again'];
+  for(let i=0;i<steps.length;i++){
+    show('Enrolling '+name+'  ('+(i+1)+'/5)',steps[i]);
+    await new Promise(r=>setTimeout(r,1300));
+    let r=null;for(let t=0;t<15&&!r;t++){r=await faceapi.detectSingleFace(frame(),tf()).withFaceLandmarks().withFaceDescriptor();if(!r)await new Promise(q=>setTimeout(q,200))}
+    if(!r){show('No face found','Enrolment cancelled. Try better light.');await new Promise(q=>setTimeout(q,2500));break}
+    desc.push(Array.from(r.descriptor,v=>+v.toFixed(4)));
+    if(!photo)photo=snap(r.detection.box,200);
+  }
+  if(desc.length>=3){
+    const p={id:'p'+Date.now().toString(36),name,role,photo,desc};
+    people=people.filter(x=>x.name.toLowerCase()!==name.toLowerCase());people.push(p);save('tc.people',people);
+    const ok=await post({type:'enroll',person:p});
+    em.textContent=name+' enrolled'+(ok?' and backed up to the Sheet.':' on this tablet (Sheet not reached).');
+    $('eName').value='';
+  }else em.textContent='Enrolment for '+name+' failed. Try again.';
+  reset();openAdmin();
+}
+$('eGo').onclick=enroll;
+
+/* ---------- admin ---------- */
+function renderAdmin(){
+  $('pCount').textContent=people.length;
+  $('people').innerHTML=people.length?people.map(p=>'<div class="pp"><img src="'+esc(p.photo||'')+'" alt=""><b>'+esc(p.name)+'</b><span>'+esc(p.role)+'</span><button class="btn bad" data-del="'+esc(p.id)+'">Remove</button></div>').join(''):'<div class="note">Nobody yet. Add the first person above.</div>';
+  $('sUrl').value=S.url;$('sTok').value=S.tok;$('sDev').value=S.dev;$('sTh').value=S.th;$('sThV').textContent=S.th;
+  $('sLive').checked=S.live;$('sPhoto').checked=S.photo;$('sAuto').checked=S.auto;$('sVoice').checked=S.voice;$('sPin').value='';
+  $('log').innerHTML=log.length?log.map(l=>esc(new Date(l.ts).toLocaleString([],{weekday:'short',hour:'numeric',minute:'2-digit'}))+'  —  '+esc(l.name)+'  '+esc(l.action)).join('<br>'):'No punches yet.';
+}
+$('people').onclick=async e=>{
+  const id=e.target.dataset&&e.target.dataset.del;if(!id)return;
+  if(e.target.textContent!=='Tap again to remove'){e.target.textContent='Tap again to remove';return}
+  people=people.filter(p=>p.id!==id);save('tc.people',people);await post({type:'delete',id});renderAdmin();
+};
+$('sTh').oninput=e=>$('sThV').textContent=e.target.value;
+$('sSave').onclick=()=>{
+  S.url=$('sUrl').value.trim();S.tok=$('sTok').value.trim();S.dev=$('sDev').value.trim()||'Store A';S.th=+$('sTh').value;
+  S.live=$('sLive').checked;S.photo=$('sPhoto').checked;S.auto=$('sAuto').checked;S.voice=$('sVoice').checked;
+  if($('sPin').value.trim())S.pin=$('sPin').value.trim();
+  save('tc.settings',S);$('sMsg').textContent='Saved.';flush();renderAdmin();
+};
+$('sPull').onclick=async()=>{$('sMsg').textContent='Loading…';$('sMsg').textContent=await pullPeople();renderAdmin()};
+$('sFull').onclick=()=>{try{document.documentElement.requestFullscreen()}catch(e){}};
+function openAdmin(){adminOpen=true;renderAdmin();$('adm').classList.add('on')}
+$('close').onclick=()=>{adminOpen=false;$('adm').classList.remove('on');reset()};
+$('gear').onclick=()=>{$('pinIn').value='';$('pinNote').textContent=S.pin==='1234'?'Default PIN is 1234. Change it in Settings.':'';$('pinOv').classList.add('on');$('pinIn').focus()};
+$('pinNo').onclick=()=>$('pinOv').classList.remove('on');
+$('pinGo').onclick=()=>{if($('pinIn').value===S.pin){$('pinOv').classList.remove('on');openAdmin()}else $('pinNote').textContent='Wrong PIN.'};
+$('pinIn').onkeydown=e=>{if(e.key==='Enter')$('pinGo').click()};
+
+/* ---------- keep screen awake ---------- */
+let wl=null;async function wake(){try{if('wakeLock' in navigator&&!wl){wl=await navigator.wakeLock.request('screen');wl.addEventListener('release',()=>wl=null)}}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')wake()});
+document.addEventListener('click',wake);
+
+/* ---------- start ---------- */
+const SOURCES=['https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/','https://unpkg.com/@vladmandic/face-api@1.7.13/'];
+const addScript=src=>new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>no(new Error('script blocked: '+src));document.head.appendChild(s)});
+(async()=>{
+  // 1. camera first, so the circle comes alive even if something else fails
+  try{
+    show('Starting…','Turning on the camera');
+    cam.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480}},audio:false});
+  }catch(e){show('Camera blocked','Click the camera icon in the address bar, choose Allow, then reload. ('+(e.name||e)+')');return}
+  // 2. face engine, trying a second source if the first is blocked
+  let err='';
+  for(const src of SOURCES){
+    try{
+      show('Starting…','Loading face engine from '+src.split('/')[2]+' (first time takes a moment)');
+      if(typeof faceapi==='undefined')await addScript(src+'dist/face-api.js');
+      try{await faceapi.tf.ready()}catch(e){await faceapi.tf.setBackend('cpu');await faceapi.tf.ready()}
+      await faceapi.nets.tinyFaceDetector.loadFromUri(src+'model/');
+      await faceapi.nets.faceLandmark68Net.loadFromUri(src+'model/');
+      await faceapi.nets.faceRecognitionNet.loadFromUri(src+'model/');
+      err='';break;
+    }catch(e){err=(e&&e.message)||String(e);console.log(src,e)}
+  }
+  if(err){show('Could not load face engine','Error: '+err.slice(0,160));return}
+  ready=true;
+  if(S.url){const m=await pullPeople();console.log(m)}
+  wake();flush();reset();loop();
+})();
+}
+</script>
+</body>
+</html>
